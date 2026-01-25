@@ -641,7 +641,13 @@ class SkeletonState(Serializable):
         for frame in range(num_frames):
             motion = {}
             for i in range(num_joints):
-                motion[joint_names[i].split('_')[1]] = [
+                name = joint_names[i]
+
+                if '_' in name:
+                    name = name.split('_', 1)[1]
+                elif ':' in name:
+                    name = name.split(':', 1)[1]
+                motion[name] = [
                     global_positions[frame, i].tolist(),
                     global_quaternions[frame, i, [3, 0, 1, 2]].tolist()
                 ]

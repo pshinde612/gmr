@@ -46,6 +46,13 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
+        "--pause_frame",
+        type=int,
+        default=None,
+        help="Zero-based frame index to pause at; press Enter to resume or type 'q' to quit.",
+    )
+
+    parser.add_argument(
         "--save_path",
         default=None,
         help="Path to save the robot motion.",
@@ -127,10 +134,17 @@ if __name__ == "__main__":
             # human_pos_offset=np.array([0.0, 0.0, 0.0])
         )
 
-        i += 1
-
         if args.save_path is not None:
             qpos_list.append(qpos)
+
+        if args.pause_frame is not None and i == args.pause_frame:
+            user_in = input(
+                f"Paused at frame {i}. Press Enter to continue or type 'q' to quit: "
+            ).strip().lower()
+            if user_in == "q":
+                break
+
+        i += 1
     
     if args.save_path is not None:
         import pickle
