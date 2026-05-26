@@ -80,6 +80,11 @@ if __name__ == "__main__":
         help="Path to save the benchmark log file csv.",
     )
     parser.add_argument(
+        "--ik_config",
+        default=None,
+        help="Optional IK config JSON path. Defaults to the robot/source mapping.",
+    )
+    parser.add_argument(
         "--diagnostics",
         action="store_true",
         help="Print MuJoCo joint index-name mapping and exit",
@@ -108,6 +113,7 @@ if __name__ == "__main__":
         src_human="bvh",
         tgt_robot=args.robot,
         actual_human_height=actual_human_height,
+        ik_config_path=args.ik_config,
     )
 
     logger = None
@@ -137,7 +143,7 @@ if __name__ == "__main__":
             print(f"Logging benchmark data to {args.log_file}")
         except Exception as e:
             print(f"Error initializing logger: {e}")
-            # continue without logging
+            sys.exit(1)
     
     if args.diagnostics:
         model = mj.MjModel.from_xml_path(str(ROBOT_XML_DICT[args.robot]))
@@ -256,7 +262,6 @@ if __name__ == "__main__":
 
         if args.save_path is not None:
             qpos_list.append(qpos)
-    print(qpos_list[:5])
     if args.save_path is not None:
         import pickle
         root_pos = np.array([qpos[:3] for qpos in qpos_list])

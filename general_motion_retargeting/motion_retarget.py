@@ -15,6 +15,7 @@ class GeneralMotionRetargeting:
         src_human: str,
         tgt_robot: str,
         actual_human_height: float = None,
+        ik_config_path: str = None,
         solver: str="daqp", # change from "quadprog" to "daqp".
         damping: float=5e-1, # change from 1e-1 to 1e-2.
         verbose: bool=True,
@@ -54,10 +55,11 @@ class GeneralMotionRetargeting:
                 print(f"Motor ID {i}: {motor_name}")
 
         # Load the IK config
-        with open(IK_CONFIG_DICT[src_human][tgt_robot]) as f:
+        ik_config_file = ik_config_path or IK_CONFIG_DICT[src_human][tgt_robot]
+        with open(ik_config_file) as f:
             ik_config = json.load(f)
         if verbose:
-            print("Use IK config: ", IK_CONFIG_DICT[src_human][tgt_robot])
+            print("Use IK config: ", ik_config_file)
         
         # compute the scale ratio based on given human height and the assumption in the IK config
         if actual_human_height is not None:

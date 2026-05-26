@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -11,7 +12,7 @@ from tqdm import tqdm
 app = typer.Typer(add_completion=False)
 
 # Defaults for locating BVH files and the underlying runner script.
-DEFAULT_DATASET_DIR = Path("~/Desktop/arm_teleop/lafan_dataset").expanduser()
+DEFAULT_DATASET_DIR = Path("~/GitHub/lafan_dataset_upper_fixed").expanduser()
 DEFAULT_PATTERN = "**/*.bvh"
 REPO_ROOT = Path(__file__).resolve().parent
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "bvh_to_robot_with_twist_log.py"
@@ -54,8 +55,26 @@ def _default_save_path(bvh_path: Path, robot: str, save_dir: Optional[Path]) -> 
     return directory / f"{bvh_path.stem}_{robot}.pkl"
 
 
+def _should_write_pickle(
+    save_pkl: bool, save_dir: Optional[Path], save_path: Optional[Path]
+) -> bool:
+    return save_pkl or save_dir is not None or save_path is not None
+
+
 def _run_command(command: List[str]) -> int:
     return subprocess.run(command).returncode
+
+
+def _ensure_directory_writable(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=".gmr_write_test_", delete=True
+        ):
+            pass
+    except OSError as exc:
+        typer.echo(f"Cannot write outputs to {directory}: {exc}", err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -107,6 +126,17 @@ def run(
         "--save-path",
         help="Exact pickle output path (only valid when running a single BVH).",
     ),
+    save_pkl: bool = typer.Option(
+        False,
+        "--save-pkl/--csv-only",
+        help="Also write pickle motion files. By default only CSV logs are written.",
+        show_default=True,
+    ),
+    ik_config: Optional[Path] = typer.Option(
+        None,
+        "--ik-config",
+        help="Optional IK config JSON forwarded to the retargeting script.",
+    ),
     rate_limit: bool = typer.Option(
         False,
         "--rate-limit/--no-rate-limit",
@@ -138,6 +168,7 @@ def run(
 
     dataset_root = dataset_dir.expanduser()
     bvh_files = _collect_bvh_files(bvh_file, dataset_root, pattern)
+    write_pickle = _should_write_pickle(save_pkl, save_dir, save_path)
     if (log_file or save_path) and len(bvh_files) != 1:
         typer.echo(
             "The --log-file/--save-path options may only be used when processing a single BVH file.",
@@ -156,15 +187,24 @@ def run(
         else:
             log_path = _default_log_path(path, dataset_root, log_dir)
 
+        save_out: Optional[Path] = None
         if save_path:
             save_out = save_path.expanduser()
             save_out.parent.mkdir(parents=True, exist_ok=True)
-        else:
+        elif write_pickle:
             save_out = _default_save_path(path, robot, save_dir)
 
-        if not overwrite and log_path.exists() and save_out.exists():
+        output_paths = [log_path]
+        if save_out is not None:
+            output_paths.append(save_out)
+
+        if not overwrite and all(output.exists() for output in output_paths):
             tqdm.write(f"→ {path.name} (outputs exist, skipping)")
             continue
+
+        _ensure_directory_writable(log_path.parent)
+        if save_out is not None and save_out.parent != log_path.parent:
+            _ensure_directory_writable(save_out.parent)
 
         cmd = [
             sys.executable,
@@ -175,9 +215,11 @@ def run(
             robot,
             "--log_file",
             str(log_path),
-            "--save_path",
-            str(save_out),
         ]
+        if save_out is not None:
+            cmd.extend(["--save_path", str(save_out)])
+        if ik_config is not None:
+            cmd.extend(["--ik_config", str(ik_config.expanduser())])
 
         if rate_limit:
             cmd.append("--rate_limit")
@@ -186,7 +228,10 @@ def run(
         if no_viewer:
             cmd.append("--no_viewer")
 
-        tqdm.write(f"→ {path.name} (log: {log_path.name}, save: {save_out.name})")
+        outputs = f"log: {log_path.name}"
+        if save_out is not None:
+            outputs += f", save: {save_out.name}"
+        tqdm.write(f"→ {path.name} ({outputs})")
         return_code = _run_command(cmd)
         if return_code != 0:
             failures.append((path, return_code))
