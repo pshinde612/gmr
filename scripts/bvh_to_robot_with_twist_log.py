@@ -28,7 +28,7 @@ def _print_joint_mapping(model: mj.MjModel) -> None:
     console.print(table)
 
 if __name__ == "__main__":
-    
+
     HERE = pathlib.Path(__file__).parent
 
     parser = argparse.ArgumentParser()
@@ -38,13 +38,13 @@ if __name__ == "__main__":
         required=True,
         type=str,
     )
-    
+
     parser.add_argument(
         "--robot",
         choices=["unitree_g1", "unitree_g1_with_hands", "booster_t1", "stanford_toddy", "fourier_n1", "engineai_pm01"],
         default="unitree_g1",
     )
-        
+
     parser.add_argument(
         "--record_video",
         action="store_true",
@@ -66,6 +66,22 @@ if __name__ == "__main__":
         "--rate_limit",
         action="store_true",
         default=False,
+        help=(
+            "Synchronize playback to wall-clock time. Source BVH frames are selected "
+            "from elapsed time at 30 Hz instead of advancing one frame per loop."
+        ),
+    )
+    parser.add_argument(
+        "--max_fr",
+        type=int,
+        default=60,
+        help="Maximum control/render loop rate used with --rate_limit.",
+    )
+    parser.add_argument(
+        "--playback_speed",
+        type=float,
+        default=1.0,
+        help="Playback speed multiplier used with --rate_limit.",
     )
 
     parser.add_argument(
@@ -89,13 +105,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Print MuJoCo joint index-name mapping and exit",
     )
-    
-    
+
+
     args = parser.parse_args()
 
     if args.no_viewer and args.record_video:
         print("Disabling --record_video because --no_viewer is set.")
         args.record_video = False
+    if args.max_fr <= 0:
+        print("--max_fr must be greater than 0.")
+        sys.exit(1)
+    if args.playback_speed <= 0:
+        print("--playback_speed must be greater than 0.")
+        sys.exit(1)
 
     if args.save_path is not None:
         save_dir = os.path.dirname(args.save_path)
@@ -103,11 +125,11 @@ if __name__ == "__main__":
             os.makedirs(save_dir, exist_ok=True)
         qpos_list = []
 
-    
+
     # Load SMPLX trajectory
     lafan1_data_frames, actual_human_height = load_lafan1_file(args.bvh_file)
-    
-    
+
+
     # Initialize the retargeting system
     retargeter = GMR(
         src_human="bvh",
@@ -144,7 +166,7 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Error initializing logger: {e}")
             sys.exit(1)
-    
+
     if args.diagnostics:
         model = mj.MjModel.from_xml_path(str(ROBOT_XML_DICT[args.robot]))
         _print_joint_mapping(model)
@@ -162,47 +184,62 @@ if __name__ == "__main__":
                                                 # video_width=2080,
                                                 # video_height=1170
                                                 )
-    
+
     # FPS measurement variables
     fps_counter = 0
     fps_start_time = time.time()
     fps_display_interval = 2.0  # Display FPS every 2 seconds
-    
+
     print(f"mocap_frame_rate: {motion_fps}")
-    
+
     # Create tqdm progress bar for the total number of frames
     pbar = tqdm(total=len(lafan1_data_frames), desc="Retargeting")
-    
-    # Start the viewer
+
+    # Start playback. Without --rate_limit, preserve the original frame-driven mode.
     i = 0
-    viz_start_time = time.time()
-    
+    last_progress_frame = -1
+    sim_start_time = time.time()
+
     root_pos_list, root_rot_list = [], []
     dof_pos_list, local_body_pos_list = [], []
     while i < len(lafan1_data_frames):
-        
+        loop_start_time = time.time()
+        elapsed_time = loop_start_time - sim_start_time
+
+        if args.rate_limit:
+            frame_index = int(elapsed_time * args.playback_speed * motion_fps)
+            if frame_index >= len(lafan1_data_frames):
+                break
+            i = frame_index
+        else:
+            frame_index = i
+
         # FPS measurement
         fps_counter += 1
-        current_time = time.time()
-        if current_time - fps_start_time >= fps_display_interval:
-            actual_fps = fps_counter / (current_time - fps_start_time)
+        if loop_start_time - fps_start_time >= fps_display_interval:
+            actual_fps = fps_counter / (loop_start_time - fps_start_time)
             print(f"Actual rendering FPS: {actual_fps:.2f}")
             fps_counter = 0
-            fps_start_time = current_time
-            
+            fps_start_time = loop_start_time
+
         # Update progress bar
-        pbar.update(1)
+        if args.rate_limit:
+            progress_delta = frame_index - last_progress_frame
+            if progress_delta > 0:
+                pbar.update(progress_delta)
+                last_progress_frame = frame_index
+        else:
+            pbar.update(1)
 
         # Update task targets.
-        smplx_data = lafan1_data_frames[i]
+        smplx_data = lafan1_data_frames[frame_index]
 
         start_time = time.time()
         # retarget
         qpos = retargeter.retarget(smplx_data)
 
         ik_time = time.time() - start_time
-        elapsed_time = current_time - viz_start_time
-        
+
 
         q = qpos.copy()
 
@@ -219,7 +256,7 @@ if __name__ == "__main__":
             29, 30, 31, 32,               # right shoulder/elbow
         ]
         dof_pos_list.append(q[G1_DOF_INDICES].astype(np.float32))
-        print("")
+        # print("")
         # console = Console()
         # table = Table(title="MuJoCo Joint Index-Name Mapping - for TWIST-relevant joints")
         # table.add_column("Index", justify="right")
@@ -254,11 +291,18 @@ if __name__ == "__main__":
                 root_rot=qpos[3:7],
                 dof_pos=qpos[7:],
                 human_motion_data=retargeter.scaled_human_data,
-                rate_limit=args.rate_limit,
+                # Wall-clock sync is handled by the outer loop when --rate_limit is set.
+                rate_limit=False,
                 # human_pos_offset=np.array([0.0, 0.0, 0.0])
             )
 
-        i += 1
+        if args.rate_limit:
+            elapsed = time.time() - loop_start_time
+            target_dt = 1 / args.max_fr
+            if elapsed < target_dt:
+                time.sleep(target_dt - elapsed)
+        else:
+            i += 1
 
         if args.save_path is not None:
             qpos_list.append(qpos)
@@ -270,9 +314,10 @@ if __name__ == "__main__":
         dof_pos = np.array([qpos[7:] for qpos in qpos_list])
         local_body_pos = None
         body_names = None
-        
+
+        output_fps = args.max_fr if args.rate_limit else motion_fps
         motion_data = {
-            "fps": motion_fps,
+            "fps": output_fps,
             "root_pos": np.array(root_pos_list, dtype=np.float32),
             "root_rot": np.array(root_rot_list, dtype=np.float32),
             "dof_pos": np.array(dof_pos_list, dtype=np.float32),
@@ -290,4 +335,3 @@ if __name__ == "__main__":
 
     if robot_motion_viewer is not None:
         robot_motion_viewer.close()
-       

@@ -3,6 +3,8 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import os
+import shutil
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -62,7 +64,29 @@ def _should_write_pickle(
 
 
 def _run_command(command: List[str]) -> int:
-    return subprocess.run(command).returncode
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(REPO_ROOT)
+    )
+    return subprocess.run(command, cwd=REPO_ROOT, env=env).returncode
+
+
+def _child_python(no_viewer: bool) -> str:
+    if no_viewer:
+        return sys.executable
+
+    mjpython = shutil.which("mjpython")
+    if mjpython is None:
+        typer.echo(
+            "MuJoCo viewer mode requires `mjpython` on macOS, but it was not found on PATH. "
+            "Install MuJoCo's launcher or pass --no-viewer.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    return mjpython
 
 
 def _ensure_directory_writable(directory: Path) -> None:
@@ -140,7 +164,22 @@ def run(
     rate_limit: bool = typer.Option(
         False,
         "--rate-limit/--no-rate-limit",
-        help="Forward --rate_limit flag to the retargeting script.",
+        help=(
+            "Forward --rate_limit flag to the retargeting script. This enables "
+            "wall-clock playback synchronization."
+        ),
+        show_default=True,
+    ),
+    max_fr: int = typer.Option(
+        60,
+        "--max-fr",
+        help="Maximum control/render loop rate forwarded to the retargeting script.",
+        show_default=True,
+    ),
+    playback_speed: float = typer.Option(
+        1.0,
+        "--playback-speed",
+        help="Playback speed multiplier forwarded to the retargeting script.",
         show_default=True,
     ),
     record_video: bool = typer.Option(
@@ -158,7 +197,7 @@ def run(
     no_viewer: bool = typer.Option(
         False,
         "--no-viewer/--viewer",
-        help="Disable the MuJoCo viewer when running the retargeting script.",
+        help="Run the retargeting script without the MuJoCo viewer.",
         show_default=True,
     ),
 ) -> None:
@@ -169,6 +208,12 @@ def run(
     dataset_root = dataset_dir.expanduser()
     bvh_files = _collect_bvh_files(bvh_file, dataset_root, pattern)
     write_pickle = _should_write_pickle(save_pkl, save_dir, save_path)
+    if max_fr <= 0:
+        typer.echo("--max-fr must be greater than 0.", err=True)
+        raise typer.Exit(code=1)
+    if playback_speed <= 0:
+        typer.echo("--playback-speed must be greater than 0.", err=True)
+        raise typer.Exit(code=1)
     if (log_file or save_path) and len(bvh_files) != 1:
         typer.echo(
             "The --log-file/--save-path options may only be used when processing a single BVH file.",
@@ -177,6 +222,9 @@ def run(
         raise typer.Exit(code=1)
 
     typer.echo(f"Found {len(bvh_files)} BVH file(s). Using {RUNNER_SCRIPT.name}.")
+    child_python = _child_python(no_viewer)
+    if not no_viewer:
+        typer.echo(f"Viewer enabled. Using {child_python}.")
 
     failures: List[Tuple[Path, int]] = []
 
@@ -207,7 +255,7 @@ def run(
             _ensure_directory_writable(save_out.parent)
 
         cmd = [
-            sys.executable,
+            child_python,
             str(RUNNER_SCRIPT),
             "--bvh_file",
             str(path),
@@ -223,6 +271,8 @@ def run(
 
         if rate_limit:
             cmd.append("--rate_limit")
+            cmd.extend(["--max_fr", str(max_fr)])
+            cmd.extend(["--playback_speed", str(playback_speed)])
         if record_video:
             cmd.append("--record_video")
         if no_viewer:
